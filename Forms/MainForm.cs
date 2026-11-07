@@ -99,6 +99,11 @@ public partial class MainForm : Form
         _serverManager.InitializeState();
         UpdateServerState(_serverManager.State);
 
+        // A server left running by an earlier session still has whatever window
+        // it was started with — apply the current preference to it.
+        if (_serverManager.IsRunning && !_config.ShowServerConsole)
+            _serverManager.SetConsoleVisible(false);
+
         // Start timers
         _uptimeTimer.Tick += UptimeTick;
         _uptimeTimer.Start();
@@ -147,7 +152,9 @@ public partial class MainForm : Form
         btnServerAction.Click += BtnServerAction_Click;
         btnUpdate.Click        += BtnUpdate_Click;
         btnRestart.Click       += BtnRestart_Click;
-        btnClearConsole.Click  += (_, _) => rtbConsole.Clear();
+        btnClearConsole.Click  += (_, _) =>
+            (tcConsole.SelectedTab == tpServerOutput ? txtServerOutput : rtbConsole).Clear();
+        chkShowServerWindow.CheckedChanged += (_, _) => OnShowServerWindowChanged();
 
         // Settings
         btnSaveSettings.Click   += BtnSaveSettings_Click;
@@ -172,6 +179,8 @@ public partial class MainForm : Form
         foreach (CheckBox cb in flpCpuCores.Controls.OfType<CheckBox>())
             cb.CheckedChanged += (_, _) => SetDirty(true);
         chkUseAllCores.CheckedChanged += (_, _) => flpCpuCores.Enabled = !chkUseAllCores.Checked;
+        // Typing an address doesn't raise SelectedIndexChanged
+        cmbMultihome.TextChanged += (_, _) => SetDirty(true);
 
         // Config editor
         btnSaveGameIni.Click    += (_, _) => _configManager.WriteGameIni(rtbGameIni.Text);
@@ -266,6 +275,14 @@ public partial class MainForm : Form
         // Server manager events
         _serverManager.StateChanged   += OnServerStateChanged;
         _serverManager.OutputReceived += OnServerOutput;
+        // Queued, not invoked: the reader can deliver lines before this form has
+        // a window handle (attaching to a running server happens in the
+        // constructor), and InvokeIfRequired would then touch the TextBox from
+        // the reader's thread.
+        _serverManager.ServerLogReceived += (_, text) => _serverOutputQueue.Enqueue(text);
+        _serverOutputTimer.Tick += (_, _) => FlushServerOutput();
+        components?.Add(_serverOutputTimer);   // disposed with the form
+        _serverOutputTimer.Start();
         _serverManager.CrashDetected  += OnCrashDetected;
         _serverManager.AutoRestarted  += OnAutoRestarted;
 
@@ -354,8 +371,42 @@ public partial class MainForm : Form
 
     private void OnServerStateChanged(object? sender, ServerState state)
     {
+        if (state == ServerState.Starting)
+            _serverOutputQueue.Enqueue($"──────── Server starting {DateTime.Now:yyyy-MM-dd HH:mm:ss} ────────\n");
+
         UpdateServerState(state);
         InstanceStateChanged?.Invoke(this, state);
+    }
+
+    // ── Server output (the server's own console, read from WS.log) ────
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _serverOutputQueue = new();
+    private readonly System.Windows.Forms.Timer _serverOutputTimer = new() { Interval = 500 };
+    private bool _suppressServerWindowToggle;
+
+    private void FlushServerOutput()
+    {
+        if (_serverOutputQueue.IsEmpty || txtServerOutput.IsDisposed) return;
+
+        // One append per tick — a busy load writes hundreds of lines a second
+        var sb = new StringBuilder();
+        while (_serverOutputQueue.TryDequeue(out var chunk)) sb.Append(chunk);
+        txtServerOutput.AppendConsoleText(sb.ToString().ReplaceLineEndings("\r\n"), chkAutoScroll.Checked);
+    }
+
+    private void OnShowServerWindowChanged()
+    {
+        if (_suppressServerWindowToggle) return;
+
+        // A view preference: applies (and persists) immediately, no Save needed
+        _config.ShowServerConsole = chkShowServerWindow.Checked;
+        _configManager.SaveSettings(_config);
+
+        if (_serverManager.State is ServerState.Running or ServerState.Starting &&
+            !_serverManager.SetConsoleVisible(chkShowServerWindow.Checked))
+        {
+            AppendConsole("[UI] Couldn't change the server window right now — " +
+                          "it will take effect the next time the server starts.", Color.Gray);
+        }
     }
 
     // ── Console Output ────────────────────────────────────────────────
@@ -392,6 +443,7 @@ public partial class MainForm : Form
         numQueryPort.Value        = _config.QueryPort;
         numEchoPort.Value         = _config.EchoPort;
         numServerPermMask.Value   = _config.ServerPermissionMask;
+        PopulateMultihomeChoices(_config.MultihomeIp);
         numSaveInterval.Value = _config.SaveInterval;
         chkRconEnabled.Checked  = _config.RconEnabled;
         txtRconPassword.Text    = _config.RconPassword;
@@ -414,6 +466,16 @@ public partial class MainForm : Form
         chkUseAllCores.Checked = _config.UseAllCores;
         ApplyCpuAffinityToCheckboxes(_config.CpuAffinity);
         flpCpuCores.Enabled    = !chkUseAllCores.Checked;
+
+        // Automation – Auto-start
+        chkAutoStart.Checked    = _config.AutoStartOnLaunch;
+        numAutoStartDelay.Value = Math.Clamp(_config.AutoStartDelaySeconds,
+                                             (int)numAutoStartDelay.Minimum, (int)numAutoStartDelay.Maximum);
+
+        // Dashboard – applied live, not part of Save/Reload's dirty tracking
+        _suppressServerWindowToggle = true;
+        chkShowServerWindow.Checked = _config.ShowServerConsole;
+        _suppressServerWindowToggle = false;
 
         // Automation – Schedule
         chkScheduleEnabled.Checked = _config.ScheduledRestartEnabled;
@@ -464,6 +526,9 @@ public partial class MainForm : Form
         _config.QueryPort             = (int)numQueryPort.Value;
         _config.EchoPort              = (int)numEchoPort.Value;
         _config.ServerPermissionMask  = (int)numServerPermMask.Value;
+        _config.MultihomeIp           = ParseMultihome(cmbMultihome.Text);
+        _config.AutoStartOnLaunch     = chkAutoStart.Checked;
+        _config.AutoStartDelaySeconds = (int)numAutoStartDelay.Value;
         _config.SaveInterval       = (int)numSaveInterval.Value;
         _config.RconEnabled        = chkRconEnabled.Checked;
         _config.RconPassword       = txtRconPassword.Text;
@@ -675,7 +740,8 @@ public partial class MainForm : Form
             numIntervalHours, txtFixedTimes, numWarningMins, txtRestartMessage,
             txtWebhookUrl, numBackupKeep, cmbBackupInterval,
             chkScheduleEnabled, chkAutoBackup, chkDiscordEnabled,
-            cmbClusterRole, numClusterId, numClusterMainPort, txtClusterClientConnect
+            cmbClusterRole, numClusterId, numClusterMainPort, txtClusterClientConnect,
+            cmbMultihome, chkAutoStart, numAutoStartDelay
         };
     }
 

@@ -419,6 +419,16 @@ public static class ThemeManager
     }
 
     // ── Menu helpers ─────────────────────────────────────────────────────────
+    /// <summary>
+    /// Styles a ContextMenuStrip like the main menu. Needed for menus that are
+    /// never in a Controls collection (e.g. the tray icon's), which Apply misses.
+    /// </summary>
+    public static void ApplyContextMenu(ContextMenuStrip menu)
+    {
+        menu.Renderer = new ToolStripProfessionalRenderer(new MenuColorTable(dark: true));
+        ApplyMenuItems(menu.Items, dark: true);
+    }
+
     private static void ApplyMenuItems(ToolStripItemCollection items, bool dark)
     {
         foreach (ToolStripItem item in items)

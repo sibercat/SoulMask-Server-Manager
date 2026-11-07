@@ -16,11 +16,12 @@ partial class MainForm
         switch (_serverManager.State)
         {
             case ServerState.NotInstalled:
-            case ServerState.Crashed:
                 await InstallServerAsync(validate: false);
                 break;
 
+            // Crashed shows "Start Server" — it used to run the installer instead
             case ServerState.Stopped:
+            case ServerState.Crashed:
                 StartServer();
                 break;
 
@@ -151,17 +152,48 @@ partial class MainForm
     }
 
     // ── Start ─────────────────────────────────────────────────────────
-    private void StartServer()
+    /// <param name="interactive">
+    /// False for auto-start: nobody is at the keyboard, so problems are logged
+    /// to the console instead of shown in message boxes, and the cluster
+    /// start-order reminder is skipped (the configured delays handle the order).
+    /// </param>
+    private void StartServer(bool interactive = true)
     {
         if (!_steamCmd.IsServerInstalled)
         {
-            MessageBox.Show("Server files are not installed. Use 'Install Server' first.",
-                "Not Installed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (interactive)
+                MessageBox.Show("Server files are not installed. Use 'Install Server' first.",
+                    "Not Installed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+                AppendConsole("[Auto-start] Skipped — server files are not installed.", ThemeManager.StateStopped);
             return;
         }
 
+        // -MULTIHOME must be an IPv4 address; a wrong one stops the server binding its ports
+        string multihome = ParseMultihome(cmbMultihome.Text);
+        if (multihome.Length > 0)
+        {
+            if (!IsIPv4(multihome))
+            {
+                if (interactive)
+                    MessageBox.Show($"Listen IP '{multihome}' is not a valid IPv4 address.\n\n" +
+                                    "Fix it on the Settings tab (or choose \"All addresses\").",
+                        "Invalid Listen IP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else
+                    AppendConsole($"[Auto-start] Skipped — Listen IP '{multihome}' is not a valid IPv4 address.",
+                        ThemeManager.StateStopped);
+                return;
+            }
+
+            if (interactive && !IsLocalAddress(multihome) && MessageBox.Show(
+                    $"{multihome} is not an address of this machine right now.\n\n" +
+                    "The server won't be reachable on it and may fail to start.\nStart anyway?",
+                    "Listen IP Not Found", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+        }
+
         // Cluster startup order warning
-        if (_config.ClusterRole == Models.ClusterRole.ClientServer)
+        if (interactive && _config.ClusterRole == Models.ClusterRole.ClientServer)
         {
             if (MessageBox.Show(
                 "This server is configured as a Cluster Client.\n\n" +
@@ -197,6 +229,145 @@ partial class MainForm
         ApplyBackupFromUi();
     }
 
+    // ── Auto-start ────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Called once by the cluster window after it opens. Starts this server
+    /// after its configured delay if "Start this server when the manager opens"
+    /// is ticked. Each instance has its own delay, so a cluster comes up in
+    /// sequence instead of all loading at once.
+    /// </summary>
+    public async Task RunAutoStartAsync()
+    {
+        if (!_config.AutoStartOnLaunch) return;
+
+        try
+        {
+            int delay = _config.AutoStartDelaySeconds;
+            if (delay > 0)
+            {
+                AppendConsole($"[Auto-start] Starting in {delay} s. To cancel, untick \"Start this server " +
+                              "when the manager opens\" on the Automation tab.", ThemeManager.StateStarting);
+                await Task.Delay(TimeSpan.FromSeconds(delay));
+            }
+
+            if (IsDisposed) return;   // instance removed or renamed during the wait
+
+            // Unticking the box during the wait cancels — no Save needed
+            if (!chkAutoStart.Checked)
+            {
+                AppendConsole("[Auto-start] Cancelled.", Color.Gray);
+                return;
+            }
+
+            if (_isInstalling || _serverManager.State is not (ServerState.Stopped or ServerState.Crashed))
+            {
+                AppendConsole(_serverManager.State switch
+                {
+                    _ when _isInstalling                         => "[Auto-start] Skipped — an install or update is in progress.",
+                    ServerState.NotInstalled                     => "[Auto-start] Skipped — server files are not installed.",
+                    ServerState.Running or ServerState.Starting  => "[Auto-start] Server is already running.",
+                    _                                            => "[Auto-start] Skipped — the server is stopping."
+                }, Color.Gray);
+                return;
+            }
+
+            // Right after a reboot the network may not have this address yet.
+            // Give it a couple of minutes rather than failing to bind.
+            string multihome = ParseMultihome(cmbMultihome.Text);
+            if (IsIPv4(multihome) && !IsLocalAddress(multihome))
+            {
+                AppendConsole($"[Auto-start] Waiting for {multihome} to come up...", ThemeManager.StateStarting);
+                var giveUp = DateTime.UtcNow.AddMinutes(2);
+                while (!IsLocalAddress(multihome) && DateTime.UtcNow < giveUp)
+                    await Task.Delay(5000);
+                if (IsDisposed) return;
+                if (!IsLocalAddress(multihome))
+                    AppendConsole($"[Auto-start] {multihome} still isn't on this machine — starting anyway.",
+                        ThemeManager.StateStopped);
+            }
+
+            AppendConsole("[Auto-start] Starting server.", ThemeManager.StateStarting);
+            StartServer(interactive: false);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("Auto-start failed.", ex);
+            AppendConsole($"[Auto-start] Failed: {ex.Message}", ThemeManager.StateCrashed);
+        }
+    }
+
+    // ── Listen IP (-MULTIHOME) ────────────────────────────────────────
+
+    private const string MultihomeAll = "All addresses (default)";
+
+    /// <summary>
+    /// Fills the Listen IP list with this machine's IPv4 addresses, labelled by
+    /// adapter, and selects the saved one — or shows it as typed if it isn't
+    /// on this machine (e.g. a config copied from another server).
+    /// </summary>
+    private void PopulateMultihomeChoices(string savedIp)
+    {
+        cmbMultihome.Items.Clear();
+        cmbMultihome.Items.Add(MultihomeAll);
+        foreach (var (ip, adapter) in GetLocalIPv4Addresses())
+            cmbMultihome.Items.Add($"{ip}  ({adapter})");
+
+        savedIp = savedIp.Trim();
+        if (savedIp.Length == 0)
+        {
+            cmbMultihome.SelectedIndex = 0;
+            return;
+        }
+
+        for (int i = 1; i < cmbMultihome.Items.Count; i++)
+        {
+            if (ParseMultihome(cmbMultihome.Items[i]!.ToString()!) == savedIp)
+            {
+                cmbMultihome.SelectedIndex = i;
+                return;
+            }
+        }
+        cmbMultihome.SelectedIndex = -1;
+        cmbMultihome.Text = savedIp;
+    }
+
+    /// <summary>"192.168.1.5  (Ethernet)" → "192.168.1.5"; "All addresses" → "".</summary>
+    private static string ParseMultihome(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0 || text == MultihomeAll) return "";
+        return text.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+    }
+
+    private static bool IsIPv4(string text) =>
+        System.Net.IPAddress.TryParse(text, out var addr) &&
+        addr.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+        text.Count(c => c == '.') == 3;   // TryParse also accepts "10" or "10.1"
+
+    private static bool IsLocalAddress(string ip) =>
+        GetLocalIPv4Addresses().Any(a => a.Ip == ip);
+
+    private static List<(string Ip, string Adapter)> GetLocalIPv4Addresses()
+    {
+        var list = new List<(string Ip, string Adapter)>();
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                    nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    continue;
+
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                    if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        list.Add((ua.Address.ToString(), nic.Name));
+            }
+        }
+        catch { /* adapter enumeration can fail on locked-down hosts */ }
+        return list;
+    }
+
     // ── Stop ──────────────────────────────────────────────────────────
     private async Task StopServerAsync()
     {
@@ -210,6 +381,17 @@ partial class MainForm
     // ── Save Settings ─────────────────────────────────────────────────
     private void BtnSaveSettings_Click(object? sender, EventArgs e)
     {
+        string multihome = ParseMultihome(cmbMultihome.Text);
+        if (multihome.Length > 0 && !IsIPv4(multihome))
+        {
+            MessageBox.Show($"Listen IP '{multihome}' is not a valid IPv4 address.\n\n" +
+                            "Pick one from the list, type an address like 192.168.1.10,\n" +
+                            "or choose \"All addresses\".",
+                "Invalid Listen IP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            cmbMultihome.Focus();
+            return;
+        }
+
         BuildConfigFromUi();
         _configManager.SaveSettings(_config);
         SetDirty(false);

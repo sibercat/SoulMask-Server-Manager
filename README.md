@@ -25,10 +25,12 @@ No installation needed — just extract and run `SoulMaskServerManager.exe`.
 - Drag tabs to reorder; order is saved and restored on restart
 - Add, rename, and remove instances from the File menu
 - Smart install: copy files from an existing instance instead of re-downloading 5+ GB
+- Minimize to the system tray, and optionally start minimized (Options menu)
 
 ### Cluster Support
 - Configure Main Server and Client Servers for cross-server player travel
 - Auto-configures ports, server IDs, and connect addresses when adding a client instance
+- Auto-start each server when the manager opens, with its own delay so a cluster starts in sequence
 - Step-by-step Cluster Guide built into the About tab (with video tutorial)
 
 ### Mod Management
@@ -46,7 +48,9 @@ No installation needed — just extract and run `SoulMaskServerManager.exe`.
 
 ### Server Controls
 - Start / Stop / Restart with configurable grace period
+- Server output shown inside the manager, so the server's own console window can stay hidden
 - Live console with remote command input (via EchoPort)
+- Multi-homed machines: choose which local IP the server listens on (`-MULTIHOME`)
 - Real-time player list with kick, ban, and fly controls
 - Scheduled restarts with optional broadcast warnings
 

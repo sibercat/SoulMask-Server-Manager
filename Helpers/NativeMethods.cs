@@ -16,6 +16,18 @@ internal static class NativeMethods
     [DllImport("kernel32.dll")]
     internal static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate? handler, bool add);
 
+    [DllImport("kernel32.dll")]
+    internal static extern IntPtr GetConsoleWindow();
+
+    [DllImport("user32.dll")]
+    internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsWindowVisible(IntPtr hWnd);
+
+    internal const int SW_HIDE           = 0;
+    internal const int SW_SHOWNOACTIVATE = 4;
+
     [DllImport("dwmapi.dll", PreserveSig = false)]
     internal static extern void DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 

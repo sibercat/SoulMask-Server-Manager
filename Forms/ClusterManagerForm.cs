@@ -13,6 +13,11 @@ public partial class ClusterManagerForm : Form
     private static readonly string OrderFile =
         Path.Combine(AppContext.BaseDirectory, "SoulMaskServer", "_order.txt");
 
+    private static readonly string ManagerSettingsFile =
+        Path.Combine(AppContext.BaseDirectory, "SoulMaskServer", "_manager.json");
+
+    private ManagerSettings _managerSettings = new();
+
     // ── Instance tracking ─────────────────────────────────────────────
     private record InstanceEntry(
         string               Name,
@@ -32,7 +37,10 @@ public partial class ClusterManagerForm : Form
         // Suppress all redraws during init — prevents white flash before theme is applied
         NativeMethods.SendMessage(Handle, 0x000B /* WM_SETREDRAW */, 0, 0);
 
+        LoadManagerSettings();
+
         WireMenuEvents();
+        WireTrayEvents();
 
         // Load existing instances (or create a default one)
         Directory.CreateDirectory(InstancesDir);
@@ -40,6 +48,7 @@ public partial class ClusterManagerForm : Form
 
         // Apply dark theme
         ThemeManager.Apply(this, AppTheme.Dark);
+        SetUpTray();
 
         // Re-enable redraws and paint once, fully themed
         NativeMethods.SendMessage(Handle, 0x000B /* WM_SETREDRAW */, 1, 0);
@@ -50,6 +59,130 @@ public partial class ClusterManagerForm : Form
 
         // Silent update check once the window is up
         this.Shown += (_, _) => _ = CheckForUpdateAsync(manual: false);
+
+        this.Shown += (_, _) =>
+        {
+            _shown = true;
+            if (_managerSettings.StartMinimized && _managerSettings.MinimizeToTray)
+                HideToTray(showHint: false);
+
+            // Each instance waits out its own delay, so a cluster starts in sequence
+            foreach (var inst in _instances)
+                _ = inst.Form.RunAutoStartAsync();
+        };
+    }
+
+    // ── Manager settings (shared by all instances) ────────────────────
+
+    private void LoadManagerSettings()
+    {
+        try
+        {
+            if (File.Exists(ManagerSettingsFile))
+                _managerSettings = System.Text.Json.JsonSerializer.Deserialize<ManagerSettings>(
+                    File.ReadAllText(ManagerSettingsFile)) ?? new();
+        }
+        catch { _managerSettings = new(); }   // unreadable file → defaults
+    }
+
+    /// <summary>Applies the saved tray options. Event wiring is in WireTrayEvents.</summary>
+    private void SetUpTray()
+    {
+        menuMinimizeToTray.Checked = _managerSettings.MinimizeToTray;
+        menuStartMinimized.Checked = _managerSettings.StartMinimized;
+        trayIcon.Visible           = _managerSettings.MinimizeToTray;
+        ThemeManager.ApplyContextMenu(trayMenu);
+        UpdateTrayText();
+
+        // Into the tray (or taskbar) once shown — see the Shown handler
+        if (_managerSettings.StartMinimized)
+            WindowState = FormWindowState.Minimized;
+    }
+
+    private void SaveManagerSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(InstancesDir);
+            File.WriteAllText(ManagerSettingsFile, System.Text.Json.JsonSerializer.Serialize(
+                _managerSettings, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { /* non-critical */ }
+    }
+
+    // ── System tray ───────────────────────────────────────────────────
+
+    private bool _shown;
+    private bool _trayHintShown;
+    private FormWindowState _restoreState = FormWindowState.Normal;
+
+    private void WireTrayEvents()
+    {
+        // The equality checks skip the no-op save when SetUpTray restores the saved state
+        menuMinimizeToTray.CheckedChanged += (_, _) =>
+        {
+            if (_managerSettings.MinimizeToTray == menuMinimizeToTray.Checked) return;
+            _managerSettings.MinimizeToTray = menuMinimizeToTray.Checked;
+            trayIcon.Visible = menuMinimizeToTray.Checked;
+            SaveManagerSettings();
+        };
+        menuStartMinimized.CheckedChanged += (_, _) =>
+        {
+            if (_managerSettings.StartMinimized == menuStartMinimized.Checked) return;
+            _managerSettings.StartMinimized = menuStartMinimized.Checked;
+            SaveManagerSettings();
+        };
+
+        Resize += (_, _) =>
+        {
+            if (WindowState != FormWindowState.Minimized)
+                _restoreState = WindowState;   // so restoring brings back Maximized too
+            else if (_shown && Visible && _managerSettings.MinimizeToTray)
+                HideToTray(showHint: true);
+        };
+
+        trayIcon.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
+        trayMenuOpen.Click        += (_, _) => RestoreFromTray();
+        trayMenuExit.Click        += (_, _) =>
+        {
+            // Visible first, so the "servers still running" prompt isn't hidden
+            RestoreFromTray();
+            Close();
+        };
+
+        // Otherwise the icon lingers in the tray until the mouse passes over it
+        FormClosed += (_, _) => trayIcon.Visible = false;
+    }
+
+    private void HideToTray(bool showHint)
+    {
+        trayIcon.Visible = true;
+        Hide();
+        if (showHint && !_trayHintShown)
+        {
+            _trayHintShown = true;
+            trayIcon.ShowBalloonTip(4000, "Still running",
+                "SoulMask Server Manager is in the system tray. Double-click the icon to open it.",
+                ToolTipIcon.Info);
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = _restoreState;
+        Activate();
+        trayIcon.Visible = _managerSettings.MinimizeToTray;
+    }
+
+    private void UpdateTrayText()
+    {
+        int running = _instances.Count(i => i.Form.IsServerRunning);
+        string text = _instances.Count == 1
+            ? $"SoulMask Server Manager — {(running == 1 ? "running" : "stopped")}"
+            : $"SoulMask Server Manager — {running} of {_instances.Count} running";
+        trayIcon.Text = text.Length > 127 ? text[..127] : text;   // NotifyIcon's limit
     }
 
     // ── GitHub update check ───────────────────────────────────────────
@@ -220,6 +353,11 @@ public partial class ClusterManagerForm : Form
                 tab.Text          = state == ServerState.Running
                     ? $"  {name}  ●  "
                     : $"  {name}  ";
+
+                UpdateTrayText();
+                // Hidden in the tray, a crash would otherwise go unnoticed
+                if (state == ServerState.Crashed && !Visible && trayIcon.Visible)
+                    trayIcon.ShowBalloonTip(8000, "Server crashed", $"{name} crashed.", ToolTipIcon.Warning);
             });
         };
 
@@ -349,6 +487,11 @@ public partial class ClusterManagerForm : Form
                     GamePort                = main.GamePort  + offset,
                     QueryPort               = main.QueryPort + offset,
                     EchoPort                = main.EchoPort  + offset,
+                    MultihomeIp             = main.MultihomeIp,
+                    ShowServerConsole       = main.ShowServerConsole,
+                    // Stagger after the main server instead of loading together
+                    AutoStartOnLaunch       = main.AutoStartOnLaunch,
+                    AutoStartDelaySeconds   = main.AutoStartDelaySeconds + 30 * offset,
                     RconEnabled             = main.RconEnabled,
                     RconPassword            = main.RconPassword,
                     RconAddress             = main.RconAddress,
@@ -484,6 +627,7 @@ public partial class ClusterManagerForm : Form
         current.Form.Dispose();
         _instances.Remove(current);
         SaveInstanceOrder();
+        UpdateTrayText();
     }
 
     // ── Shutdown ──────────────────────────────────────────────────────

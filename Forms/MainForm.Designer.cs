@@ -33,8 +33,10 @@ partial class MainForm
     protected ProgressBar progressBar;
     protected Label lblProgress;
     protected Button btnClearConsole;
-    protected CheckBox chkAutoScroll;
-    protected TextBox rtbConsole;
+    protected CheckBox chkAutoScroll, chkShowServerWindow;
+    protected TextBox rtbConsole, txtServerOutput;
+    protected DarkTabControl tcConsole;
+    protected TabPage tpManagerConsole, tpServerOutput;
 
     // ── Settings ─────────────────────────────────────────────────────
     protected Panel pnlSettingsScroll;
@@ -51,7 +53,7 @@ partial class MainForm
     protected TextBox txtRconPassword, txtRconAddress;
     protected NumericUpDown numMaxPlayers, numGamePort, numQueryPort, numEchoPort, numSaveInterval, numRconPort, numServerPermMask;
     protected CheckBox chkPveMode, chkUseAllCores, chkRconEnabled;
-    protected ComboBox cmbMap, cmbProcessPriority;
+    protected ComboBox cmbMap, cmbProcessPriority, cmbMultihome;
     protected FlowLayoutPanel flpCpuCores;
     protected Button btnSaveSettings, btnReloadSettings;
     protected Label lblDirtyIndicator;
@@ -85,7 +87,10 @@ partial class MainForm
     protected Button btnClearRconOutput;
 
     // ── Automation ────────────────────────────────────────────────────
-    protected GroupBox grpSchedule, grpAutoBackup, grpDiscord;
+    protected GroupBox grpSchedule, grpAutoBackup, grpDiscord, grpAutoStart;
+    // Auto-start
+    protected CheckBox chkAutoStart;
+    protected NumericUpDown numAutoStartDelay;
     // Schedule
     protected CheckBox chkScheduleEnabled;
     protected RadioButton rdoInterval, rdoFixedTimes;
@@ -234,6 +239,27 @@ partial class MainForm
         _toolTip.SetToolTip(btnDeletePreset,          "Delete the selected custom preset.\nBuilt-in server presets (0/1/2) cannot be deleted.");
         _toolTip.SetToolTip(btnResetGameplayDefaults, "Reset all values in the current preset to the original game defaults.\nA backup is taken automatically on first load.");
         _toolTip.SetToolTip(btnApplyLive,      "Apply every setting you have edited to the running server immediately via EchoPort.\nIf nothing is edited, applies the selected row.\nNo restart needed — uses the 'sc' console command.\nLive changes are lost on restart unless you also press Save.");
+
+        // Dashboard — server output
+        _toolTip.SetToolTip(chkShowServerWindow,
+            "Show the server's own console window.\n" +
+            "Its output always appears in the Server Output tab below, so it can stay hidden.\n" +
+            "Changes the running server's window immediately where Windows allows it,\n" +
+            "otherwise from the next start.");
+
+        // Settings — Network
+        _toolTip.SetToolTip(cmbMultihome,
+            "Multi-homed machines: the local IP address the server listens on (-MULTIHOME).\n" +
+            "Leave on \"All addresses\" unless this machine has more than one IP\n" +
+            "and players must connect through a specific one.");
+
+        // Automation — Auto-start
+        _toolTip.SetToolTip(chkAutoStart,
+            "Start this server automatically when the manager opens.\n" +
+            "Skipped if the server is already running or not installed.");
+        _toolTip.SetToolTip(numAutoStartDelay,
+            "Seconds to wait after the manager opens before starting this server.\n" +
+            "Untick the box during the wait to cancel.");
 
         // Settings — Performance
         _toolTip.SetToolTip(chkUseAllCores,      "Use all available CPU cores. Uncheck to manually select cores below.");
@@ -421,30 +447,49 @@ partial class MainForm
             AutoSize = true
         };
 
+        chkShowServerWindow = new CheckBox
+        {
+            Text     = "Show server window",
+            Location = new Point(660, 72),
+            AutoSize = true
+        };
+
         pnlServerControl.Controls.AddRange([lblStatusDot, lblStatus, lblUptime2,
             lblPlayerCount2, btnServerAction, btnUpdate, btnRestart,
-            progressBar, lblProgress, btnClearConsole, chkAutoScroll]);
+            progressBar, lblProgress, btnClearConsole, chkAutoScroll, chkShowServerWindow]);
 
-        // ── Console TextBox fills all remaining space ──
+        // ── Console area: manager messages | the server's own output ──
+        rtbConsole      = MakeConsoleBox();
+        txtServerOutput = MakeConsoleBox();
+
+        tpManagerConsole = new TabPage("Manager");
+        tpManagerConsole.Controls.Add(rtbConsole);
+        tpServerOutput = new TabPage("Server Output");
+        tpServerOutput.Controls.Add(txtServerOutput);
+
+        tcConsole = new DarkTabControl { Dock = DockStyle.Fill };
+        tcConsole.TabPages.AddRange([tpManagerConsole, tpServerOutput]);
+
         // IMPORTANT: Add Fill control FIRST, Top control SECOND.
         // WinForms docking processes from last→first in the Controls collection,
         // so Top must be at a higher index to be processed before Fill.
-        rtbConsole = new TextBox
-        {
-            Dock        = DockStyle.Fill,
-            ReadOnly    = true,
-            Multiline   = true,
-            BackColor   = Color.FromArgb(12, 12, 12),
-            ForeColor   = Color.FromArgb(204, 204, 204),
-            Font        = new Font("Consolas", 9f, FontStyle.Regular, GraphicsUnit.Point),
-            WordWrap    = true,
-            ScrollBars  = ScrollBars.Vertical,
-            BorderStyle = BorderStyle.None,
-            Tag         = "console"
-        };
-        tabDashboard.Controls.Add(rtbConsole);       // Fill — index 0, processed last
+        tabDashboard.Controls.Add(tcConsole);        // Fill — index 0, processed last
         tabDashboard.Controls.Add(pnlServerControl); // Top  — index 1, processed first
     }
+
+    private static TextBox MakeConsoleBox() => new()
+    {
+        Dock        = DockStyle.Fill,
+        ReadOnly    = true,
+        Multiline   = true,
+        BackColor   = Color.FromArgb(12, 12, 12),
+        ForeColor   = Color.FromArgb(204, 204, 204),
+        Font        = new Font("Consolas", 9f, FontStyle.Regular, GraphicsUnit.Point),
+        WordWrap    = true,
+        ScrollBars  = ScrollBars.Vertical,
+        BorderStyle = BorderStyle.None,
+        Tag         = "console"
+    };
 
     // ═════════════════════════════════════════════════════════════════
     // Settings tab
@@ -461,7 +506,8 @@ partial class MainForm
         };
 
         // ── Server Identity ─────────────────────────────────────────
-        grpIdentity = MakeGroupBox("Server Identity", 10, 10, 520, 160);
+        // Same height as Network so the columns below stay aligned
+        grpIdentity = MakeGroupBox("Server Identity", 10, 10, 520, 192);
         AddLabel(grpIdentity, "Server Name:", 10, 24);
         txtServerName = AddTextBox(grpIdentity, 140, 21, 360, "My SoulMask Server");
         AddLabel(grpIdentity, "Max Players:", 10, 54);
@@ -475,7 +521,7 @@ partial class MainForm
         AddLabel(grpIdentity, "(leave blank = public)", 348, 114, tag: "sub");
 
         // ── Network ─────────────────────────────────────────────────
-        grpNetwork = MakeGroupBox("Network", 544, 10, 380, 162);
+        grpNetwork = MakeGroupBox("Network", 544, 10, 380, 192);
         AddLabel(grpNetwork, "Game Port:", 10, 24);
         numGamePort = AddNumeric(grpNetwork, 140, 21, 1024, 65535, 8777);
         AddLabel(grpNetwork, "Query Port:", 10, 54);
@@ -485,9 +531,19 @@ partial class MainForm
         AddLabel(grpNetwork, "Perm Mask:", 10, 114);
         numServerPermMask = AddNumeric(grpNetwork, 140, 111, 0, 31, 2);
         AddLabel(grpNetwork, "2=bans  3=whitelist+bans  16=mutes", 230, 114, tag: "sub");
+        // -MULTIHOME. Editable: the list holds this machine's addresses, but an
+        // address can also be typed (e.g. one that is added later).
+        AddLabel(grpNetwork, "Listen IP:", 10, 144);
+        cmbMultihome = new ComboBox
+        {
+            Location      = new Point(140, 141),
+            Size          = new Size(220, 23),
+            DropDownStyle = ComboBoxStyle.DropDown
+        };
+        grpNetwork.Controls.Add(cmbMultihome);
 
         // ── RCON ────────────────────────────────────────────────────
-        grpRcon = MakeGroupBox("RCON (Remote Admin)", 544, 184, 380, 148);
+        grpRcon = MakeGroupBox("RCON (Remote Admin)", 544, 214, 380, 148);
         chkRconEnabled = new CheckBox { Text = "Enable RCON", Location = new Point(140, 22), AutoSize = true };
         grpRcon.Controls.Add(chkRconEnabled);
         AddLabel(grpRcon, "Enable RCON:", 10, 24);
@@ -503,7 +559,7 @@ partial class MainForm
         // ── Gameplay ────────────────────────────────────────────────
         // Right column under RCON — the left column holds Performance, which
         // needs the height for one CPU checkbox per logical processor.
-        grpGameplay = MakeGroupBox("Gameplay", 544, 346, 380, 110);
+        grpGameplay = MakeGroupBox("Gameplay", 544, 376, 380, 110);
         AddLabel(grpGameplay, "Map:", 10, 24);
         cmbMap = new ComboBox
         {
@@ -523,7 +579,7 @@ partial class MainForm
         // Left column, top aligned with RCON and bottom with Gameplay. Tall
         // enough for 8 rows of 8 core checkboxes — 64 is the most a process
         // affinity mask can address.
-        grpPerformance = MakeGroupBox("Performance", 10, 184, 520, 272);
+        grpPerformance = MakeGroupBox("Performance", 10, 214, 520, 272);
         AddLabel(grpPerformance, "Process Priority:", 10, 24);
         cmbProcessPriority = new ComboBox
         {
@@ -549,12 +605,12 @@ partial class MainForm
         grpPerformance.Controls.Add(flpCpuCores);
 
         // ── Custom Args ──────────────────────────────────────────────
-        grpCustomArgs = MakeGroupBox("Additional Launch Arguments", 10, 468, 914, 60);
+        grpCustomArgs = MakeGroupBox("Additional Launch Arguments", 10, 498, 914, 60);
         txtCustomArgs = new TextBox { Location = new Point(10, 24), Size = new Size(884, 23), PlaceholderText = "-ExtraArg1 -ExtraArg2  (appended to launch command)" };
         grpCustomArgs.Controls.Add(txtCustomArgs);
 
         // ── Cluster ──────────────────────────────────────────────────
-        grpCluster = MakeGroupBox("Server Cluster", 10, 540, 914, 226);
+        grpCluster = MakeGroupBox("Server Cluster", 10, 570, 914, 226);
 
         AddLabel(grpCluster, "Cluster Role:", 10, 24);
         cmbClusterRole = new ComboBox
@@ -600,7 +656,7 @@ partial class MainForm
         {
             Text      = "Save Settings",
             Size      = new Size(140, 34),
-            Location  = new Point(10, 780),
+            Location  = new Point(10, 810),
             Tag       = "accent",
             FlatStyle = FlatStyle.Flat,
             Font      = new Font("Segoe UI", 9.5f, FontStyle.Bold)
@@ -609,7 +665,7 @@ partial class MainForm
         {
             Text      = "Reload",
             Size      = new Size(90, 34),
-            Location  = new Point(160, 780),
+            Location  = new Point(160, 810),
             FlatStyle = FlatStyle.Flat
         };
         lblDirtyIndicator = new Label
@@ -617,7 +673,7 @@ partial class MainForm
             Text      = "● Unsaved changes",
             ForeColor = Color.FromArgb(255, 152, 0),
             AutoSize  = true,
-            Location  = new Point(264, 788),
+            Location  = new Point(264, 818),
             Visible   = false
         };
 
@@ -1150,14 +1206,31 @@ partial class MainForm
             chkNotifyRestart, chkNotifyBackup]);
 
         // Crash Detection sub-group in Discord box
-        var grpCrash = MakeGroupBox("Crash Detection & Auto-Restart", 444, 272, 480, 160);
+        // "&&": a single & is a mnemonic marker and disappeared from the title
+        var grpCrash = MakeGroupBox("Crash Detection && Auto-Restart", 444, 272, 480, 160);
         var chkCrashEnabled = new CheckBox { Text = "Enable Crash Detection", Location = new Point(10, 24), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Name = "chkCrashDetection", Checked = true };
         var chkCrashRestart = new CheckBox { Text = "Auto-Restart on Crash",  Location = new Point(10, 50), AutoSize = true, Name = "chkAutoRestart", Checked = true };
         AddLabel(grpCrash, "Max restart attempts:", 10, 80);
         var numMaxAttempts = new NumericUpDown { Location = new Point(170, 77), Size = new Size(60, 23), Minimum = 1, Maximum = 10, Value = 3, Name = "numMaxRestartAttempts" };
         grpCrash.Controls.AddRange([chkCrashEnabled, chkCrashRestart, numMaxAttempts]);
 
-        pnlAuto.Controls.AddRange([grpSchedule, grpAutoBackup, grpDiscord, grpCrash]);
+        // ── Auto-Start ───────────────────────────────────────────────
+        // Per instance, with its own delay, so a cluster can come up in sequence.
+        grpAutoStart = MakeGroupBox("Auto-Start", 10, 444, 914, 128);
+        chkAutoStart = new CheckBox { Text = "Start this server when the manager opens", Location = new Point(10, 24), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        grpAutoStart.Controls.Add(chkAutoStart);
+        AddLabel(grpAutoStart, "Delay:", 10, 54);
+        numAutoStartDelay = new NumericUpDown { Location = new Point(70, 51), Size = new Size(70, 23), Minimum = 0, Maximum = 3600, Value = 0 };
+        grpAutoStart.Controls.Add(numAutoStartDelay);
+        AddLabel(grpAutoStart, "seconds after the manager opens", 148, 54);
+        AddLabel(grpAutoStart,
+            "Give each server in a cluster its own delay so they start in sequence — e.g. Main 0, clients 30 and 60.",
+            10, 82, tag: "sub");
+        AddLabel(grpAutoStart,
+            "To bring servers back after a reboot, put a shortcut to the manager in your Windows Startup folder (Win+R → shell:startup).",
+            10, 100, tag: "sub");
+
+        pnlAuto.Controls.AddRange([grpSchedule, grpAutoBackup, grpDiscord, grpCrash, grpAutoStart]);
         tabAutomation.Controls.Add(pnlAuto);
     }
 

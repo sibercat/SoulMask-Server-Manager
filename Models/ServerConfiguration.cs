@@ -14,6 +14,9 @@ public class ServerConfiguration
     // Permission bitmask: 1=account whitelist, 2=ban list, 4=IP whitelist, 8=IP blacklist, 16=mute list
     // Default 2 = ban list enabled. Without -serverpm, bans reset on every server restart.
     public int ServerPermissionMask { get; set; } = 2;
+    // -MULTIHOME: local IPv4 address to listen on, for machines with several.
+    // Empty = let the server choose (all addresses).
+    public string MultihomeIp { get; set; } = "";
 
     // ── Gameplay ─────────────────────────────────────────────────────
     public string MapName { get; set; } = "Level01_Main"; // positional arg 1: Level01_Main or DLC_Level01_Main
@@ -26,6 +29,17 @@ public class ServerConfiguration
     public string ProcessPriority { get; set; } = "Normal";
     public bool UseAllCores { get; set; } = true;
     public string CpuAffinity { get; set; } = "";
+
+    // ── Auto-Start ───────────────────────────────────────────────────
+    // Start this server when the manager opens, after a delay — per instance,
+    // so a cluster can be brought up in sequence instead of all at once.
+    public bool AutoStartOnLaunch { get; set; } = false;
+    public int  AutoStartDelaySeconds { get; set; } = 0;
+
+    // ── Server Console Window ────────────────────────────────────────
+    // The server's own console window. Hidden by default — its output is
+    // streamed into the manager's Server Output tab instead.
+    public bool ShowServerConsole { get; set; } = false;
 
     // ── Crash Detection ──────────────────────────────────────────────
     public bool EnableCrashDetection { get; set; } = true;

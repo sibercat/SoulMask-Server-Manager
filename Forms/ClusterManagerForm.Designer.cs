@@ -9,6 +9,10 @@ partial class ClusterManagerForm
     protected MenuStrip menuStrip;
     protected ToolStripMenuItem menuFile, menuHelp, menuHelpAbout, menuCheckUpdates;
     protected ToolStripMenuItem menuAddInstance, menuRenameInstance, menuRemoveInstance, menuExit;
+    protected ToolStripMenuItem menuOptions, menuMinimizeToTray, menuStartMinimized;
+    protected NotifyIcon trayIcon;
+    protected ContextMenuStrip trayMenu;
+    protected ToolStripMenuItem trayMenuOpen, trayMenuExit;
     protected DarkTabControl tcInstances;
     protected StatusStrip statusStrip;
     protected ToolStripStatusLabel lblUpdate;
@@ -54,7 +58,26 @@ partial class ClusterManagerForm
         menuHelpAbout    = new ToolStripMenuItem("About");
         menuHelp.DropDownItems.AddRange([menuCheckUpdates, new ToolStripSeparator(), menuHelpAbout]);
 
-        menuStrip.Items.AddRange([menuFile, menuHelp]);
+        menuOptions        = new ToolStripMenuItem("Options");
+        menuMinimizeToTray = new ToolStripMenuItem("Minimize to System Tray") { CheckOnClick = true };
+        menuStartMinimized = new ToolStripMenuItem("Start Minimized")         { CheckOnClick = true };
+        menuOptions.DropDownItems.AddRange([menuMinimizeToTray, menuStartMinimized]);
+
+        menuStrip.Items.AddRange([menuFile, menuOptions, menuHelp]);
+
+        // ── Tray icon (shown while "Minimize to System Tray" is on) ──
+        trayMenuOpen = new ToolStripMenuItem("Open") { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        trayMenuExit = new ToolStripMenuItem("Exit");
+        trayMenu = new ContextMenuStrip(components);
+        trayMenu.Items.AddRange([trayMenuOpen, new ToolStripSeparator(), trayMenuExit]);
+
+        trayIcon = new NotifyIcon(components)
+        {
+            Icon             = Icon,
+            Text             = "SoulMask Server Manager",
+            ContextMenuStrip = trayMenu,
+            Visible          = false
+        };
 
         // ── Tab control — one tab per server instance ─────────────────
         tcInstances = new DarkTabControl

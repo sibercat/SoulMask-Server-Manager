@@ -26,9 +26,21 @@ public class ServerManager
     /// <summary>How long to wait for the log marker before falling back to an EchoPort probe.</summary>
     private static readonly TimeSpan EchoPortFallbackDelay = TimeSpan.FromMinutes(5);
 
+    // Live server output, read from WS.log — the same lines the server's own
+    // console window prints, so that window can stay hidden.
+    private CancellationTokenSource? _logStreamCts;
+    /// <summary>How much of an existing log to show when attaching to a running server.</summary>
+    private const long RecentLogBytes = 64 * 1024;
+
+    // AttachConsole is process-wide: only one console can be attached at a time,
+    // and every instance in the cluster shares this process.
+    private static readonly object ConsoleAttachLock = new();
+
     // ── Events ───────────────────────────────────────────────────────
     public event EventHandler<ServerState>? StateChanged;
     public event EventHandler<string>? OutputReceived;
+    /// <summary>Complete lines appended to WS.log (may be several lines per event).</summary>
+    public event EventHandler<string>? ServerLogReceived;
     public event EventHandler? CrashDetected;
     public event EventHandler? AutoRestarted;
 
@@ -56,6 +68,7 @@ public class ServerManager
                 _serverProcess.Exited += OnExited;
                 _logger.Info($"Attached to existing server process (PID {shipping.Id}).");
                 SetState(ServerState.Running);
+                StartLogStream(includeRecent: true);
                 return;
             }
         }
@@ -110,13 +123,20 @@ public class ServerManager
         Environment.SetEnvironmentVariable("SteamAppId", "2646460");
 
         // UseShellExecute=true: server gets its own console window and writes -log to WS/Saved/Logs/WS.log.
+        // Hidden (not CREATE_NO_WINDOW): the console must still exist, because a
+        // graceful stop sends Ctrl+C by attaching to it.
         var psi = new ProcessStartInfo
         {
             FileName         = ServerExe,
             Arguments        = args,
             UseShellExecute  = true,
-            WorkingDirectory = Path.GetDirectoryName(ServerExe)
+            WorkingDirectory = Path.GetDirectoryName(ServerExe),
+            WindowStyle      = cfg.ShowServerConsole ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
         };
+
+        // Follow the log from the start of this run (before launch, so the
+        // previous run's tail is skipped even if the server is quick to write).
+        StartLogStream(includeRecent: false);
 
         _serverProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
         _serverProcess.Exited += OnExited;
@@ -126,6 +146,11 @@ public class ServerManager
 
         ApplyPriority(cfg.ProcessPriority);
         ApplyCpuAffinity(cfg.UseAllCores, cfg.CpuAffinity);
+
+        // Belt and braces: if the server opens its console later in startup and
+        // ignores the hidden start, hide it once it appears.
+        if (!cfg.ShowServerConsole)
+            _ = EnforceConsoleHiddenAsync(_serverProcess.Id, _loadWatcherCts.Token);
 
         // Watch WS.log for the "session registered" line instead of setting Running immediately.
         // State stays Starting until the server has fully loaded.
@@ -263,7 +288,10 @@ public class ServerManager
         {
             Emit("Sending graceful shutdown signal...");
             SendCtrlC(shipping.Id);
-            await Task.Run(() => shipping.WaitForExit(8000));
+            // Measured on an empty world: 5.7 s and 7.3 s from Ctrl+C to exit. The
+            // old 8 s limit left almost no margin before a bigger world got
+            // force-killed mid-shutdown. WaitForExit returns as soon as it exits.
+            await Task.Run(() => shipping.WaitForExit(30_000));
         }
 
         // 3. Force-kill the launcher process if still alive
@@ -273,6 +301,7 @@ public class ServerManager
         if (shipping != null && !shipping.HasExited)
             await KillProcessAsync(shipping);
 
+        StopLogStream();   // after exit, so the shutdown lines are included
         SetState(ServerState.Stopped);
         Emit("Server stopped.");
         _logger.Info("Server stopped by user.");
@@ -299,6 +328,7 @@ public class ServerManager
         if (_isStopping) return; // Expected stop — don't treat as crash
 
         _loadWatcherCts?.Cancel();
+        StopLogStream();   // final read keeps the server's last lines before the crash
         _logger.Warning("Server process exited unexpectedly.");
         Emit("Server process exited unexpectedly!");
 
@@ -332,6 +362,103 @@ public class ServerManager
         {
             SetState(ServerState.Stopped);
         }
+    }
+
+    // ── Server output (WS.log) ───────────────────────────────────────
+
+    private void StartLogStream(bool includeRecent)
+    {
+        _logStreamCts?.Cancel();
+        var cts = _logStreamCts = new CancellationTokenSource();
+        var tailer = includeRecent
+            ? LogTailer.FromTail(LogPath, RecentLogBytes)
+            : new LogTailer(LogPath, skipExistingContent: true);
+        _ = Task.Run(() => StreamLogAsync(tailer, cts.Token));
+    }
+
+    private void StopLogStream() => _logStreamCts?.Cancel();
+
+    private async Task StreamLogAsync(LogTailer tailer, CancellationToken ct)
+    {
+        while (true)
+        {
+            bool stopping = ct.IsCancellationRequested;
+
+            // ReadNew returns the trailing partial line too (and repeats it next
+            // time, completed) — only pass on whole lines so none appear twice.
+            string text = tailer.ReadNew();
+            int lastNewline = text.LastIndexOf('\n');
+            if (lastNewline >= 0)
+            {
+                try { ServerLogReceived?.Invoke(this, text[..(lastNewline + 1)]); }
+                catch { /* a UI that's closing must not kill the reader */ }
+            }
+
+            // One last read after cancellation, so the final lines — a crash's
+            // error, the shutdown sequence — still reach the manager.
+            if (stopping) return;
+
+            try { await Task.Delay(1000, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    // ── Server console window ────────────────────────────────────────
+
+    /// <summary>
+    /// Shows or hides the running server's own console window. Returns false if
+    /// it couldn't be changed — no server, no console yet, or a terminal host
+    /// (e.g. Windows Terminal) that doesn't let another process hide it.
+    /// </summary>
+    public bool SetConsoleVisible(bool visible)
+    {
+        if (_serverProcess == null) return false;
+        try
+        {
+            if (_serverProcess.HasExited) return false;
+            return TrySetConsoleVisible(_serverProcess.Id, visible);
+        }
+        catch { return false; }
+    }
+
+    private static bool TrySetConsoleVisible(int pid, bool visible)
+    {
+        lock (ConsoleAttachLock)
+        {
+            try
+            {
+                NativeMethods.FreeConsole();
+                if (!NativeMethods.AttachConsole(pid)) return false;
+                try
+                {
+                    IntPtr hwnd = NativeMethods.GetConsoleWindow();
+                    if (hwnd == IntPtr.Zero) return false;
+                    NativeMethods.ShowWindow(hwnd, visible ? NativeMethods.SW_SHOWNOACTIVATE : NativeMethods.SW_HIDE);
+                    return NativeMethods.IsWindowVisible(hwnd) == visible;
+                }
+                finally { NativeMethods.FreeConsole(); }
+            }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
+    /// Hides the console once it exists. The hidden start normally covers this,
+    /// but a process that opens its console itself later in startup may not
+    /// honour it.
+    /// </summary>
+    private async Task EnforceConsoleHiddenAsync(int pid, CancellationToken ct)
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        try
+        {
+            while (!ct.IsCancellationRequested && DateTime.UtcNow < until)
+            {
+                if (TrySetConsoleVisible(pid, visible: false)) return;
+                await Task.Delay(250, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
@@ -373,18 +500,24 @@ public class ServerManager
 
     private static bool SendCtrlC(int pid)
     {
-        try
+        // Shares the process-wide console attachment with the show/hide code —
+        // a scheduled restart can stop one instance from a timer thread while
+        // another instance is hiding its console.
+        lock (ConsoleAttachLock)
         {
-            NativeMethods.FreeConsole();
-            if (!NativeMethods.AttachConsole(pid)) return false;
-            NativeMethods.SetConsoleCtrlHandler(null, true);
-            NativeMethods.GenerateConsoleCtrlEvent(NativeMethods.CTRL_C_EVENT, 0);
-            Thread.Sleep(500);
-            NativeMethods.FreeConsole();
-            NativeMethods.SetConsoleCtrlHandler(null, false);
-            return true;
+            try
+            {
+                NativeMethods.FreeConsole();
+                if (!NativeMethods.AttachConsole(pid)) return false;
+                NativeMethods.SetConsoleCtrlHandler(null, true);
+                NativeMethods.GenerateConsoleCtrlEvent(NativeMethods.CTRL_C_EVENT, 0);
+                Thread.Sleep(500);
+                NativeMethods.FreeConsole();
+                NativeMethods.SetConsoleCtrlHandler(null, false);
+                return true;
+            }
+            catch { return false; }
         }
-        catch { return false; }
     }
 
     private void ApplyPriority(string priority)
@@ -436,6 +569,10 @@ public class ServerManager
         sb.Append($" -PORT={cfg.GamePort}");
         sb.Append($" -QueryPort={cfg.QueryPort}");
         sb.Append($" -EchoPort={cfg.EchoPort}");
+
+        // Multi-homed machines: listen on one specific local address
+        if (!string.IsNullOrWhiteSpace(cfg.MultihomeIp))
+            sb.Append($" -MULTIHOME={cfg.MultihomeIp.Trim()}");
 
         // Identity — embedded quotes would break the quoted args, so strip them
         sb.Append($" -SteamServerName=\"{StripQuotes(cfg.ServerName)}\"");

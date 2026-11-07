@@ -19,6 +19,8 @@ public sealed class LogTailer
     private DateTime? _stamp;
     private Decoder _decoder = Encoding.UTF8.GetDecoder();
     private string _carry = "";
+    // Set when reading starts mid-file: the first line read is only a fragment.
+    private bool _dropFirstPartialLine;
 
     /// <summary>Set when the file was replaced or truncated since the last read.</summary>
     public bool RotationDetected { get; private set; }
@@ -40,6 +42,22 @@ public sealed class LogTailer
             }
         }
         catch { /* treat as not-yet-existing */ }
+    }
+
+    /// <summary>
+    /// Starts at most <paramref name="maxBytes"/> before the end of the existing
+    /// file — recent context when attaching to a server that is already running,
+    /// without reading a log that may have been growing for days.
+    /// </summary>
+    public static LogTailer FromTail(string path, long maxBytes)
+    {
+        var tailer = new LogTailer(path, skipExistingContent: true);
+        if (tailer._stamp != null && tailer._position > 0)
+        {
+            tailer._position = Math.Max(0, tailer._position - maxBytes);
+            tailer._dropFirstPartialLine = tailer._position > 0;
+        }
+        return tailer;
     }
 
     /// <summary>
@@ -96,6 +114,14 @@ public sealed class LogTailer
 
             string text = sb.ToString();
 
+            if (_dropFirstPartialLine)
+            {
+                int first = text.IndexOf('\n');
+                if (first < 0) { _position = fs.Position; return ""; }   // still inside the fragment
+                text = text[(first + 1)..];
+                _dropFirstPartialLine = false;
+            }
+
             // Hold back the trailing partial line for the next call
             int nl = text.LastIndexOf('\n');
             _carry = nl >= 0 ? text[(nl + 1)..] : text;
@@ -115,5 +141,6 @@ public sealed class LogTailer
         _position = 0;
         _carry    = "";
         _decoder  = Encoding.UTF8.GetDecoder();
+        _dropFirstPartialLine = false;   // a fresh file starts on a line boundary
     }
 }

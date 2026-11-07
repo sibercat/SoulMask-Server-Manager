@@ -22,7 +22,16 @@ public static class WinFormsExtensions
         Color? color = null, bool autoScroll = true)
     {
         string timestamp = DateTime.Now.ToString("HH:mm:ss");
-        tb.AppendText($"[{timestamp}] {message}{Environment.NewLine}");
+        tb.AppendConsoleText($"[{timestamp}] {message}{Environment.NewLine}", autoScroll);
+    }
+
+    /// <summary>
+    /// Append text as-is (it must end with a newline) — for server log lines,
+    /// which carry their own timestamps. Same size cap as AppendConsoleLine.
+    /// </summary>
+    public static void AppendConsoleText(this TextBoxBase tb, string text, bool autoScroll = true)
+    {
+        tb.AppendText(text);
 
         // Keep the buffer from growing unbounded. Check TextLength (cheap) each
         // call — materializing tb.Lines per append is O(buffer) and made long
@@ -31,9 +40,9 @@ public static class WinFormsExtensions
         const int keepChars = 300_000;
         if (tb.TextLength > maxChars)
         {
-            string text = tb.Text;
+            string all = tb.Text;
             // Cut on a line boundary just past the overflow point
-            int cut = text.IndexOf('\n', text.Length - keepChars);
+            int cut = all.IndexOf('\n', all.Length - keepChars);
             if (cut >= 0)
             {
                 bool wasReadOnly = tb.ReadOnly;
