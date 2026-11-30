@@ -8,16 +8,9 @@ partial class MainForm
         btnCreateBackupNow2.Enabled = false;
         AppendConsole("[Backup] Creating backup...", Color.FromArgb(156, 110, 201));
 
-        string? path = await _backupService.CreateBackupAsync();
-        if (path != null)
-        {
-            AppendConsole($"[Backup] Created: {Path.GetFileName(path)}", Color.FromArgb(78, 201, 176));
-            RefreshBackupList();
-        }
-        else
-        {
-            AppendConsole("[Backup] Backup failed — see logs.", ThemeManager.StateStopped);
-        }
+        // The BackupCreated / BackupFailed handlers report the outcome (and the
+        // reason) for manual and scheduled backups alike.
+        await _backupService.CreateBackupAsync();
 
         btnCreateBackup.Enabled     = true;
         btnCreateBackupNow2.Enabled = true;
@@ -36,6 +29,24 @@ partial class MainForm
             return;
         }
 
+        // Restore replaces the whole Saved folder, so a backup without a world
+        // would replace the world with nothing.
+        switch (BackupService.Inspect(path))
+        {
+            case BackupContents.SettingsOnly:
+                MessageBox.Show(
+                    $"{Path.GetFileName(path)} does not contain a world save — only settings.\n\n" +
+                    "Restoring it would DELETE your current world, so it has been blocked.\n\n" +
+                    "Backups like this were made by versions before 1.4.1 while the server was\n" +
+                    "running. Pick a backup marked \"World + settings\" instead.",
+                    "No World in This Backup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            case BackupContents.Unreadable:
+                MessageBox.Show($"{Path.GetFileName(path)} could not be read — the file may be damaged.",
+                    "Unreadable Backup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+        }
+
         var confirm = MessageBox.Show(
             $"Restore backup:\n{Path.GetFileName(path)}\n\nThis will overwrite your current save data. A safety backup will be created first.",
             "Confirm Restore", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
@@ -44,9 +55,9 @@ partial class MainForm
         btnRestoreBackup.Enabled = false;
         AppendConsole($"[Backup] Restoring {Path.GetFileName(path)}...", Color.FromArgb(156, 110, 201));
 
-        bool ok = await _backupService.RestoreBackupAsync(path);
+        var (ok, error) = await _backupService.RestoreBackupAsync(path);
         AppendConsole(
-            ok ? "[Backup] Restore complete." : "[Backup] Restore failed — see logs.",
+            ok ? "[Backup] Restore complete." : $"[Backup] Restore failed — nothing was changed. {error}",
             ok ? Color.FromArgb(78, 201, 176) : ThemeManager.StateStopped);
 
         btnRestoreBackup.Enabled = true;
@@ -79,11 +90,20 @@ partial class MainForm
                     ? $"{size / 1_048_576.0:F1} MB"
                     : $"{size / 1024.0:F0} KB";
 
+                var contents = BackupService.Inspect(path);
                 int idx = dgvBackups.Rows.Add(
                     date.ToString("yyyy-MM-dd  HH:mm:ss"),
                     sizeStr,
+                    contents switch
+                    {
+                        BackupContents.World        => "World + settings",
+                        BackupContents.SettingsOnly => "⚠ Settings only — NO WORLD",
+                        _                           => "⚠ Unreadable"
+                    },
                     Path.GetFileName(path));
                 dgvBackups.Rows[idx].Tag = path;
+                if (contents != BackupContents.World)
+                    dgvBackups.Rows[idx].Cells["Contents"].Style.ForeColor = Color.FromArgb(255, 152, 0);
             }
         });
     }

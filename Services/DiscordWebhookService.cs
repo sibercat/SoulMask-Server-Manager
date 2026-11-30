@@ -59,6 +59,9 @@ public class DiscordWebhookService
     public Task<bool> NotifyBackup(string url, string serverName, string backupFile) =>
         SendAsync(url, "💾 Backup Created", $"**{serverName}** backup saved: `{Path.GetFileName(backupFile)}`", 0x9C6BC9);
 
+    public Task<bool> NotifyBackupFailed(string url, string serverName, string reason) =>
+        SendAsync(url, "⚠️ Backup Failed", $"**{serverName}** backup failed: {reason}", 0xF44336);
+
     public Task<bool> TestAsync(string url) =>
         SendAsync(url, "🔔 Test Notification", "SoulMask Server Manager webhook is configured correctly!", 0x007ACC);
 }

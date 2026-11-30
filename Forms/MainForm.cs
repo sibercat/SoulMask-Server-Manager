@@ -290,13 +290,29 @@ public partial class MainForm : Form
         _steamCmd.OutputReceived         += OnSteamCmdOutput;
         _steamCmd.DownloadProgressChanged += OnDownloadProgress;
 
+        // Backups of a running server need the game to write a world snapshot
+        _backupService.GetServerState    = () => _serverManager.State;
+        _backupService.SendServerCommand = cmd => _rconClient.ExecuteAsync("127.0.0.1", _config.EchoPort, cmd);
+        _backupService.StatusMessage    += (_, msg) => AppendConsole($"[Backup] {msg}", Color.FromArgb(156, 110, 201));
+
         // Backup events
         _backupService.BackupCreated += (_, path) =>
             this.InvokeIfRequired(() => {
-                AppendConsole($"Backup created: {Path.GetFileName(path)}", Color.FromArgb(156, 110, 201));
+                AppendConsole($"[Backup] Created: {Path.GetFileName(path)}", Color.FromArgb(78, 201, 176));
                 RefreshBackupList();
                 if (_config.EnableDiscordWebhook && _config.NotifyOnBackup)
                     _ = _discordService.NotifyBackup(_config.DiscordWebhookUrl, _config.ServerName, path);
+            });
+
+        // Nothing listened for this before, so a failed scheduled backup only
+        // ever reached the log file. A failed backup is an alarm, not a status
+        // update — post it whenever Discord is on, not only with "Backup Created".
+        _backupService.BackupFailed += (_, reason) =>
+            this.InvokeIfRequired(() => {
+                AppendConsole($"[Backup] FAILED: {reason}", ThemeManager.StateCrashed);
+                RefreshBackupList();
+                if (_config.EnableDiscordWebhook)
+                    _ = _discordService.NotifyBackupFailed(_config.DiscordWebhookUrl, _config.ServerName, reason);
             });
 
         // Schedule events

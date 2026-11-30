@@ -56,7 +56,8 @@ No installation needed — just extract and run `SoulMaskServerManager.exe`.
 
 ### Backups
 - Manual and automatic backups on a configurable interval
-- Restore from any saved backup
+- Backups of a running server include an up-to-date world snapshot written by the game itself
+- Restore from any saved backup; backups without a world save are flagged and can't be restored over your world
 
 ### Discord Webhooks
 - Post server start/stop events and scheduled restart warnings to a Discord channel

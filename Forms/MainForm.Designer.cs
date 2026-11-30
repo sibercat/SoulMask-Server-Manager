@@ -1263,9 +1263,12 @@ partial class MainForm
             ColumnHeadersHeight         = 30,
             AllowUserToResizeRows       = false
         };
-        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "Date",     HeaderText = "Date",      FillWeight = 22 });
-        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "Size",     HeaderText = "Size",      FillWeight = 10 });
-        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "FileName", HeaderText = "File Name", FillWeight = 68 });
+        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "Date",     HeaderText = "Date",      FillWeight = 20 });
+        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "Size",     HeaderText = "Size",      FillWeight = 9 });
+        // Older versions silently left the world out of backups taken while the
+        // server ran — make those visible before anyone restores one.
+        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "Contents", HeaderText = "Contents",  FillWeight = 26 });
+        dgvBackups.Columns.Add(new DataGridViewTextBoxColumn { Name = "FileName", HeaderText = "File Name", FillWeight = 45 });
 
         tabBackups.Controls.Add(dgvBackups);
         tabBackups.Controls.Add(pnlBackupTop);
