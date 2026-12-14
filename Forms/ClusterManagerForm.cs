@@ -638,6 +638,24 @@ public partial class ClusterManagerForm : Form
     {
         if (_closeHandled) return;
 
+        // Unsaved edits used to be saved silently here — so an accidental change
+        // (the Map box flipped by the mouse wheel) became permanent and loaded a
+        // different world at the next scheduled restart. Ask instead; when
+        // Windows is shutting down, keep the last saved settings.
+        bool saveUnsaved = false;
+        var unsaved = _instances.Where(i => i.Form.HasUnsavedSettings).ToList();
+        if (unsaved.Count > 0 && e.CloseReason == CloseReason.UserClosing)
+        {
+            if (!Visible) RestoreFromTray();   // the prompt needs the window
+            var answer = MessageBox.Show(
+                $"Unsaved settings changes in: {string.Join(", ", unsaved.Select(i => i.Name))}\n\n" +
+                "Save them before closing?\n\n" +
+                "Yes — save them\nNo — discard them (keep the last saved settings)",
+                "Unsaved Settings", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (answer == DialogResult.Cancel) { e.Cancel = true; return; }
+            saveUnsaved = answer == DialogResult.Yes;
+        }
+
         bool stopServers = false;
         var running = _instances.Where(i => i.Form.IsServerRunning).ToList();
         if (running.Count > 0)
@@ -653,12 +671,11 @@ public partial class ClusterManagerForm : Form
 
         // async void FormClosing: without cancelling, the app exits at the first
         // await while servers are still mid-shutdown. Hold the close open, shut
-        // down every instance (saves each one's settings — including stopped
-        // instances), then re-close with the guard flag set.
+        // down every instance, then re-close with the guard flag set.
         e.Cancel = true;
 
         foreach (var inst in _instances)
-            await inst.Form.ShutdownAsync(stopServer: stopServers);
+            await inst.Form.ShutdownAsync(stopServer: stopServers, saveUnsavedSettings: saveUnsaved);
 
         foreach (var inst in _instances)
             if (!inst.Form.IsDisposed)

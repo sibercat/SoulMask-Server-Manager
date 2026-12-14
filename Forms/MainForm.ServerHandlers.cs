@@ -169,8 +169,14 @@ partial class MainForm
             return;
         }
 
+        // A manual start runs with what's on screen (saved below); an unattended
+        // one only with the saved settings — an edit still marked "Unsaved" must
+        // not go live with nobody there to see it.
+        if (interactive)
+            ConfirmMapChange();
+
         // -MULTIHOME must be an IPv4 address; a wrong one stops the server binding its ports
-        string multihome = ParseMultihome(cmbMultihome.Text);
+        string multihome = interactive ? ParseMultihome(cmbMultihome.Text) : _config.MultihomeIp.Trim();
         if (multihome.Length > 0)
         {
             if (!IsIPv4(multihome))
@@ -207,8 +213,12 @@ partial class MainForm
         }
 
         // Save current settings before starting
-        BuildConfigFromUi();
-        _configManager.SaveSettings(_config);
+        if (interactive)
+        {
+            BuildConfigFromUi();
+            _configManager.SaveSettings(_config);
+            SetDirty(false);   // they're saved now — the close prompt mustn't ask about them
+        }
 
         // Update the managed keys in Game.ini without clobbering manual edits
         // made in the Config Editor tab.
@@ -225,8 +235,52 @@ partial class MainForm
         if (_config.EnableDiscordWebhook && _config.NotifyOnStart)
             _ = _discordService.NotifyServerStarted(_config.DiscordWebhookUrl, _config.ServerName);
 
-        ApplyScheduleFromUi();
-        ApplyBackupFromUi();
+        // Unattended: the saved schedule/backup settings were applied at load
+        if (interactive)
+        {
+            ApplyScheduleFromUi();
+            ApplyBackupFromUi();
+        }
+    }
+
+    // ── Map change ────────────────────────────────────────────────────
+
+    private static string MapDisplayName(string map) => map switch
+    {
+        "Level01_Main"     => "Cloud Mist Forest (Level01_Main)",
+        "DLC_Level01_Main" => "Shifting Sands (DLC_Level01_Main)",
+        _                  => map
+    };
+
+    /// <summary>
+    /// The map decides which world the server loads, so a change is confirmed
+    /// — and says whether that map already has a world or will get a new one.
+    /// A user's map was switched by the mouse wheel and the next scheduled
+    /// restart quietly loaded an empty Shifting Sands world.
+    /// Choosing No puts the box back to the saved map.
+    /// </summary>
+    private void ConfirmMapChange()
+    {
+        string newMap = cmbMap.SelectedItem?.ToString() ?? "Level01_Main";
+        string oldMap = string.IsNullOrWhiteSpace(_config.MapName) ? "Level01_Main" : _config.MapName.Trim();
+        if (newMap == oldMap) return;
+
+        bool hasWorld = File.Exists(Path.Combine(_configManager.ServerFilesDir,
+            "WS", "Saved", "Worlds", "Dedicated", newMap, "world.db"));
+
+        var answer = MessageBox.Show(
+            $"Switch the map from {MapDisplayName(oldMap)}\nto {MapDisplayName(newMap)}?\n\n" +
+            (hasWorld
+                ? $"The server will load the existing {newMap} world."
+                : $"There is no {newMap} world yet — the server will create a new, empty one.") +
+            $"\nThe {oldMap} world is kept on disk but won't be loaded.\n\n" +
+            "This takes effect the next time the server starts or restarts,\n" +
+            "including scheduled restarts.\n\n" +
+            $"Yes — switch to {newMap}\nNo — keep {oldMap}",
+            "Change Map?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+
+        if (answer != DialogResult.Yes)
+            cmbMap.SelectedIndex = Math.Max(0, cmbMap.Items.IndexOf(oldMap));
     }
 
     // ── Auto-start ────────────────────────────────────────────────────
@@ -274,7 +328,7 @@ partial class MainForm
 
             // Right after a reboot the network may not have this address yet.
             // Give it a couple of minutes rather than failing to bind.
-            string multihome = ParseMultihome(cmbMultihome.Text);
+            string multihome = _config.MultihomeIp.Trim();   // the saved setting, as StartServer uses
             if (IsIPv4(multihome) && !IsLocalAddress(multihome))
             {
                 AppendConsole($"[Auto-start] Waiting for {multihome} to come up...", ThemeManager.StateStarting);
@@ -392,6 +446,7 @@ partial class MainForm
             return;
         }
 
+        ConfirmMapChange();
         BuildConfigFromUi();
         _configManager.SaveSettings(_config);
         SetDirty(false);

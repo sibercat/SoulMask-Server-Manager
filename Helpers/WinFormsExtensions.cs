@@ -62,6 +62,56 @@ public static class WinFormsExtensions
         }
     }
 
+    /// <summary>
+    /// Stops the mouse wheel from changing dropdowns and number boxes under
+    /// <paramref name="root"/>; the wheel scrolls the page they sit on instead.
+    ///
+    /// Windows sends the wheel to whatever control is under the pointer, focused
+    /// or not, so scrolling down the Settings tab past the Map box switched the
+    /// map — and one notch over a port box moved the port by 3. Nobody noticed
+    /// until the next restart loaded a different world.
+    /// </summary>
+    public static void GuardMouseWheel(Control root)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c is ComboBox or NumericUpDown)
+            {
+                c.MouseWheel += OnGuardedMouseWheel;
+                // A NumericUpDown's text box gets the wheel itself
+                foreach (Control child in c.Controls)
+                    child.MouseWheel += OnGuardedMouseWheel;
+            }
+            else
+            {
+                GuardMouseWheel(c);
+            }
+        }
+    }
+
+    private static void OnGuardedMouseWheel(object? sender, MouseEventArgs e)
+    {
+        if (sender is not Control c) return;
+        var owner = c as ComboBox ?? c.Parent as ComboBox;
+        if (owner is { DroppedDown: true }) return;   // scrolling an open list is intended
+
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+
+        // Scroll the nearest scrolling container, as if the control weren't there
+        for (Control? p = c.Parent; p != null; p = p.Parent)
+        {
+            if (p is ScrollableControl { AutoScroll: true, VerticalScroll.Visible: true } scroller)
+            {
+                // Fractional notches (precision touchpads) still scroll; -1 means "a screen at a time"
+                int lines  = SystemInformation.MouseWheelScrollLines > 0 ? SystemInformation.MouseWheelScrollLines : 3;
+                int pixels = (int)(-e.Delta / 120.0 * lines * c.Font.Height);
+                var pos = scroller.AutoScrollPosition;   // negative while scrolled
+                scroller.AutoScrollPosition = new Point(-pos.X, Math.Max(0, -pos.Y + pixels));
+                return;
+            }
+        }
+    }
+
     /// <summary>Classify a console output line (kept for callers that pass color — ignored now).</summary>
     public static Color ClassifyConsoleLine(string line)
     {

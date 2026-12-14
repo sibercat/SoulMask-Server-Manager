@@ -86,6 +86,9 @@ public partial class MainForm : Form
         // Wire up all events
         WireEvents();
 
+        // Scrolling past a dropdown or number box must not change it
+        WinFormsExtensions.GuardMouseWheel(this);
+
         // The app is dark-mode only (Program.cs forces SetColorMode(Dark)) —
         // ignore any stale Theme value left in an old launcher_settings.json.
         ThemeManager.Apply(this, AppTheme.Dark);
@@ -116,17 +119,26 @@ public partial class MainForm : Form
         Path.Combine(AppContext.BaseDirectory, "SoulMaskServer"),
         "Server", embedded: false) { }
 
+    /// <summary>True when the Settings/Automation tabs have edits that weren't saved.</summary>
+    public bool HasUnsavedSettings => _isDirty;
+
     /// <summary>
     /// Graceful shutdown called by ClusterManagerForm before closing.
     /// Pass stopServer=false to leave a running server up (it will be
-    /// re-attached on next launch) while still saving settings.
+    /// re-attached on next launch).
     /// </summary>
-    public async Task ShutdownAsync(bool stopServer = true)
+    /// <param name="saveUnsavedSettings">
+    /// Whether edits still marked "Unsaved" are kept. This used to always be
+    /// true, so an accidental change (e.g. the Map box flipped by the mouse
+    /// wheel) was saved silently on exit and applied at the next restart.
+    /// The caller now asks the user.
+    /// </param>
+    public async Task ShutdownAsync(bool stopServer = true, bool saveUnsavedSettings = false)
     {
         if (stopServer && _serverManager.IsRunning)
             await _serverManager.StopAsync(_rconClient, _config);
 
-        BuildConfigFromUi();
+        if (saveUnsavedSettings) BuildConfigFromUi();
         _configManager.SaveSettings(_config);
         _uptimeTimer.Stop();
         _playerRefreshTimer.Stop();
@@ -705,6 +717,18 @@ public partial class MainForm : Form
         if (_closeHandled) return;
         _logger.Info($"Form closing — reason: {e.CloseReason}");
 
+        // Ask rather than save silently; when Windows is shutting down, keep the
+        // last saved settings instead of committing edits nobody confirmed.
+        bool saveUnsaved = false;
+        if (_isDirty && e.CloseReason == CloseReason.UserClosing)
+        {
+            var answer = MessageBox.Show(
+                "You have unsaved settings changes.\n\nSave them before closing?",
+                "Unsaved Settings", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (answer == DialogResult.Cancel) { e.Cancel = true; return; }
+            saveUnsaved = answer == DialogResult.Yes;
+        }
+
         bool stopServer = false;
         if (_serverManager.IsRunning)
         {
@@ -720,7 +744,7 @@ public partial class MainForm : Form
         // await, tearing the form down mid-shutdown. Hold it open, finish the
         // async work, then re-close with the guard flag set.
         e.Cancel = true;
-        await ShutdownAsync(stopServer);
+        await ShutdownAsync(stopServer, saveUnsaved);
         _logger.Info("Application closed.");
         _closeHandled = true;
         BeginInvoke(Close);
